@@ -131,6 +131,10 @@ func NewWorker(repo outboxRepository, cfg Config, logger *zap.Logger) *Worker {
 }
 
 func (w *Worker) Run(ctx context.Context) {
+	w.logger.Info("starting outbox worker",
+		zap.String("brokers", w.cfg.KafkaBrokers),
+		zap.String("topic", w.cfg.KafkaTopic))
+	
 	for i := 0; i < w.cfg.Workers; i++ {
 		go w.runWorker(ctx)
 	}
@@ -144,9 +148,11 @@ type notificationPayload struct {
 
 func (w *Worker) runWorker(ctx context.Context) {
 	writer := &kafka.Writer{
-		Addr:     kafka.TCP(w.cfg.KafkaBrokers),
-		Topic:    w.cfg.KafkaTopic,
-		Balancer: &kafka.LeastBytes{},
+		Addr:         kafka.TCP(w.cfg.KafkaBrokers),
+		Topic:        w.cfg.KafkaTopic,
+		Balancer:     &kafka.LeastBytes{},
+		RequiredAcks: kafka.RequireAll, // Гарантия доставки
+		MaxAttempts:  3,
 	}
 	defer writer.Close()
 
@@ -199,13 +205,41 @@ func (w *Worker) processBatch(ctx context.Context, writer *kafka.Writer) {
 			zap.String("key", string(msg.Key)),
 		)
 
-		if err := writer.WriteMessages(ctx, msg); err != nil {
-			w.logger.Warn("failed to write kafka message", zap.Int64("order_id", int64(orderID)), zap.Error(err))
-			continue
+		var writeErr error
+		for attempt := 0; attempt < 5; attempt++ {
+			writeErr = writer.WriteMessages(ctx, msg)
+			if writeErr == nil {
+				break
+			}
+			w.logger.Warn("failed to write kafka message, retrying",
+				zap.Error(writeErr),
+				zap.Int("attempt", attempt+1),
+				zap.Int64("order_id", int64(orderID)))
+			time.Sleep(time.Duration(100*(1<<attempt)) * time.Millisecond)
+		}
+
+		if writeErr != nil {
+			w.logger.Error("failed to write kafka message after retries",
+				zap.Error(writeErr),
+				zap.Int64("order_id", int64(orderID)))
+			continue // Не удаляем из outbox
 		}
 
 		if err := w.repo.Delete(ctx, event.ID); err != nil {
 			w.logger.Error("delete outbox event", zap.Error(err))
+		} else {
+			w.logger.Info("outbox event processed and deleted",
+				zap.Int64("id", event.ID),
+				zap.Int64("order_id", int64(orderID)))
 		}
+
+		//if err := writer.WriteMessages(ctx, msg); err != nil {
+		//	w.logger.Warn("failed to write kafka message", zap.Int64("order_id", int64(orderID)), zap.Error(err))
+		//	continue
+		//}
+		//
+		//if err := w.repo.Delete(ctx, event.ID); err != nil {
+		//	w.logger.Error("delete outbox event", zap.Error(err))
+		//}
 	}
 }

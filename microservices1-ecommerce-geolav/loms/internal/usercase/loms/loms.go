@@ -172,7 +172,7 @@ func (s *lomsService) CreateOrder(ctx context.Context, userID int64, items []ent
 }
 
 func (s *lomsService) createOrderOnce(ctx context.Context, userID int64, items []entity.OrderItem) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, err
 	}
@@ -237,7 +237,7 @@ func (s *lomsService) payOrderOnce(ctx context.Context, orderID int64) error {
 		return err
 	}
 
-	order, err := s.orderRepo.GetOrder(ctx, tx, orderID)
+	order, err := s.orderRepo.GetOrder(ctx, orderID)
 	if err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (s *lomsService) payOrderOnce(ctx context.Context, orderID int64) error {
 }
 
 func (s *lomsService) CancelOrder(ctx context.Context, orderID int64) error {
-	const maxRetries = 5
+	const maxRetries = 7
 	for i := 0; i < maxRetries; i++ {
 		err := s.cancelOrderOnce(ctx, orderID)
 		if err == nil {
@@ -272,13 +272,13 @@ func (s *lomsService) CancelOrder(ctx context.Context, orderID int64) error {
 }
 
 func (s *lomsService) cancelOrderOnce(ctx context.Context, orderID int64) error {
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 
-	order, err := s.orderRepo.GetOrder(ctx, tx, orderID)
+	order, err := s.orderRepo.GetOrder(ctx, orderID)
 	if err != nil {
 		return err
 	}

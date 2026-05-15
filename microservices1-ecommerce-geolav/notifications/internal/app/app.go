@@ -104,6 +104,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -117,13 +119,26 @@ import (
 func Run(logger *zap.Logger, cfg *config.Config) {
 	notifier := service.NewNotifier(cfg.Clients.CallbackAddr, logger)
 
+	logger.Info("connecting to kafka",
+		zap.String("brokers", cfg.Kafka.Brokers),
+		zap.String("topic", cfg.Kafka.Topic),
+		zap.String("group", cfg.Kafka.ConsumerGroup))
+
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     strings.Split(cfg.Kafka.Brokers, ","),
 		Topic:       cfg.Kafka.Topic,
 		GroupID:     cfg.Kafka.ConsumerGroup,
-		StartOffset: kafka.FirstOffset, //   TODO LATEST!!!!!
+		StartOffset: kafka.LastOffset, //   TODO LATEST!!!!!
 		//MaxBytes: 10e6,
 		//MaxWait:  5 * time.Second,
+		CommitInterval: 0, // Ручной коммит
+		IsolationLevel: kafka.ReadCommitted,
+		Logger: kafka.LoggerFunc(func(msg string, args ...interface{}) {
+			logger.Debug(fmt.Sprintf("kafka: "+msg, args...))
+		}),
+		ErrorLogger: kafka.LoggerFunc(func(msg string, args ...interface{}) {
+			logger.Error(fmt.Sprintf("kafka error: "+msg, args...))
+		}),
 	})
 	defer reader.Close()
 
@@ -131,17 +146,23 @@ func Run(logger *zap.Logger, cfg *config.Config) {
 
 	ctx := context.Background()
 	for {
-		msg, err := reader.FetchMessage(ctx)
+		fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		msg, err := reader.FetchMessage(fetchCtx)
+		cancel()
+
 		if err != nil {
-			logger.Error("read kafka message", zap.Error(err))
+			if errors.Is(err, context.DeadlineExceeded) {
+				logger.Debug("no messages in kafka, waiting...")
+				continue
+			}
+			logger.Error("fetch kafka message", zap.Error(err))
+			time.Sleep(time.Second)
 			continue
 		}
 
-		logger.Info("received kafka message",
-			zap.String("topic", msg.Topic),
-			zap.Int("partition", msg.Partition),
+		logger.Info("✅ RECEIVED KAFKA MESSAGE",
 			zap.Int64("offset", msg.Offset),
-			zap.ByteString("key", msg.Key),
+			zap.Int("partition", msg.Partition),
 			zap.ByteString("value", msg.Value))
 
 		var payload service.NotificationPayload
